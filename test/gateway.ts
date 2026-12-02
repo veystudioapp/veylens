@@ -987,7 +987,7 @@ await check("insights: one statement whatever its values, N+1 bursts and what se
 
   let id = 0
   const query = (session: number, at: number, sql: string, params: string[] | null = null, ms = 2): GatewayQuery => ({
-    id: ++id, gatewayId: "g", session, connectionId: "c", at, ms, sql, params, command: "SELECT", rows: 1, error: null,
+    id: ++id, gatewayId: "g", session, connectionId: "c", database: null, at, ms, sql, params, command: "SELECT", rows: 1, error: null,
   })
   const list = [
     query(1, 0, "select * from orders limit 20", null, 9),

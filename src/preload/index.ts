@@ -40,10 +40,11 @@ const api: DesktopApi = {
     ipcRenderer.invoke(IPC.getRows, connectionId, request),
   applyChanges: (connectionId, changes) =>
     ipcRenderer.invoke(IPC.applyChanges, connectionId, changes),
-  runQuery: (connectionId, sql, readOnly, params) =>
-    ipcRenderer.invoke(IPC.runQuery, connectionId, sql, readOnly, params),
-  explainQuery: (connectionId, sql) =>
-    ipcRenderer.invoke(IPC.explainQuery, connectionId, sql),
+  changeTable: (connectionId, change) => ipcRenderer.invoke(IPC.changeTable, connectionId, change),
+  runQuery: (connectionId, sql, readOnly, params, database) =>
+    ipcRenderer.invoke(IPC.runQuery, connectionId, sql, readOnly, params, database),
+  explainQuery: (connectionId, sql, database) =>
+    ipcRenderer.invoke(IPC.explainQuery, connectionId, sql, database),
   getSchemaDiagram: (connectionId, schema) =>
     ipcRenderer.invoke(IPC.getSchemaDiagram, connectionId, schema),
   planCopy: (input) => ipcRenderer.invoke(IPC.planCopy, input),

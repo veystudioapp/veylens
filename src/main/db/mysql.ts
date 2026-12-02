@@ -387,20 +387,22 @@ export class MysqlDriver implements Driver {
   }
 
   async tree(): Promise<TreeSchema[]> {
+    // From the schemata, so that a database with no tables yet is listed too.
     const result = await this.run(
       this.pool,
-      `SELECT table_schema, table_name, table_type
-         FROM information_schema.tables
-        WHERE table_schema NOT IN
+      `SELECT s.schema_name, t.table_name, t.table_type
+         FROM information_schema.schemata s
+         LEFT JOIN information_schema.tables t ON t.table_schema = s.schema_name
+        WHERE s.schema_name NOT IN
               ('information_schema', 'mysql', 'performance_schema', 'sys')
-        ORDER BY table_schema, table_name`
+        ORDER BY s.schema_name, t.table_name`
     )
     const schemas = new Map<string, TreeSchema>()
     for (const [schema, name, type] of result.rows) {
-      if (!schema || !name) continue
+      if (!schema) continue
       let entry = schemas.get(schema)
       if (!entry) schemas.set(schema, (entry = { name: schema, tables: [] }))
-      entry.tables.push({ name, kind: type === "VIEW" ? "view" : "table" })
+      if (name) entry.tables.push({ name, kind: type === "VIEW" ? "view" : "table" })
     }
     return [...schemas.values()]
   }

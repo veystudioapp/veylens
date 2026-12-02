@@ -3,6 +3,9 @@ import {
   ArrowUpRight,
   Bell,
   BookOpen,
+  Box,
+  CircleAlert,
+  CircleCheck,
   Languages,
   MessageSquare,
   Sparkles,
@@ -1560,13 +1563,13 @@ function UpdatesPage() {
   // Dismissal is ignored here: somebody on this page has come to ask.
   const update = useUpdates((state) => pendingUpdate(state, false))
 
-  const status = !check
-    ? "Checking…"
-    : check.status === "current"
-      ? "This is the latest version."
-      : check.status === "unknown"
-        ? `Could not check for updates: ${check.error}`
-        : `Version ${check.version} is available.`
+  const current = check?.current || "…"
+  const note =
+    check?.status === "current"
+      ? { tone: "green" as const, text: "This is the latest version." }
+      : check?.status === "unknown"
+        ? { tone: "amber" as const, text: "Could not reach GitHub." }
+        : { tone: "neutral" as const, text: "Newer release available" }
 
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col">
@@ -1576,12 +1579,39 @@ function UpdatesPage() {
       </PageHeader>
       <div className="min-h-0 flex-1 overflow-y-auto px-6 pb-6">
         <section className="pt-5">
-          <div className="flex items-center gap-3 rounded-lg border px-4 py-3">
+          <h3 className="pb-2 text-xs font-semibold">Installed</h3>
+          <div className="flex items-center gap-3 rounded-lg border bg-card px-3.5 py-3">
+            <IconTile tone="blue" size="md">
+              <Box />
+            </IconTile>
             <div className="min-w-0 flex-1">
-              <div className="text-[13px] font-medium">
-                Vey Lens {check?.current || "…"}
+              <div className="flex items-center gap-2">
+                <span className="text-[13px] font-medium tabular-nums">Vey Lens {current}</span>
+                {!check || checking ? (
+                  <span className="text-[11px] text-muted-foreground">Checking…</span>
+                ) : (
+                  <span
+                    className={cn(
+                      "inline-flex items-center gap-1 rounded px-1.5 text-[10.5px] leading-[18px] font-medium",
+                      note.tone === "green" &&
+                        "bg-[color-mix(in_oklch,var(--tone-green)_16%,transparent)] text-[var(--tone-green)]",
+                      note.tone === "amber" &&
+                        "bg-[color-mix(in_oklch,var(--tone-amber)_16%,transparent)] text-[var(--tone-amber)]",
+                      note.tone === "neutral" && "bg-muted text-muted-foreground"
+                    )}
+                  >
+                    {note.tone === "green" && <CircleCheck className="size-3" />}
+                    {note.tone === "amber" && <CircleAlert className="size-3" />}
+                    {note.tone === "neutral" && <ArrowUpCircle className="size-3" />}
+                    {note.text}
+                  </span>
+                )}
               </div>
-              <div className="mt-0.5 text-xs text-muted-foreground">{status}</div>
+              <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
+                {check?.status === "unknown"
+                  ? check.error
+                  : "macOS and Windows install in place; elsewhere the release page has the build."}
+              </p>
             </div>
             <Button
               variant="outline"
@@ -1597,27 +1627,65 @@ function UpdatesPage() {
 
         {update && (
           <section className="pt-5">
-            <div className="flex flex-col gap-3 rounded-lg border px-4 py-3">
-              <div className="text-[13px] font-medium">Vey Lens {update.version}</div>
-              <p className="text-xs leading-relaxed text-muted-foreground">
-                {updateExplanation(update.version, update.installable)}
-              </p>
-              {installing && <UpdateProgressBar progress={progress} />}
-              {error && <p className="text-xs leading-relaxed text-destructive">{error}</p>}
-              <div className="flex items-center gap-2">
-                {update.installable && (
-                  <Button size="sm" disabled={installing} onClick={() => void install()}>
-                    {installLabel(installing, progress)}
-                  </Button>
+            <h3 className="pb-2 text-xs font-semibold">Available</h3>
+            <div className="rounded-lg border bg-card">
+              <div className="flex items-center gap-3 px-3.5 py-3">
+                <IconTile tone="green" size="md">
+                  <ArrowUpCircle />
+                </IconTile>
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-baseline gap-2">
+                    <span className="text-[13px] font-medium tabular-nums">
+                      Vey Lens {update.version}
+                    </span>
+                    <span className="text-[11px] text-muted-foreground tabular-nums">
+                      from {update.current}
+                    </span>
+                  </div>
+                  <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
+                    {updateExplanation(update.version, update.installable)}
+                  </p>
+                </div>
+              </div>
+
+              {update.notes && (
+                <div className="max-h-72 overflow-y-auto border-t px-3.5 py-3">
+                  <Markdown text={update.notes} />
+                </div>
+              )}
+
+              <div className="flex flex-col gap-3 border-t px-3.5 py-3">
+                {installing && (
+                  <div className="space-y-1.5">
+                    <UpdateProgressBar progress={progress} />
+                    <p className="text-[11px] text-muted-foreground">
+                      {progress?.stage === "installing"
+                        ? "Vey Lens is quitting to replace itself, and reopens when it is done."
+                        : "Downloading. Nothing has been replaced yet."}
+                    </p>
+                  </div>
                 )}
-                <Button
-                  variant={update.installable ? "outline" : "default"}
-                  size="sm"
-                  render={<a href={update.url} target="_blank" rel="noreferrer" />}
-                >
-                  {update.installable ? `What’s new in ${update.version}` : "Open the release"}
-                  <ArrowUpRight />
-                </Button>
+                {error && <ErrorNote>{error}</ErrorNote>}
+                <div className="flex items-center gap-2">
+                  {update.installable && (
+                    <Button
+                      size="sm"
+                      disabled={installing}
+                      onClick={() => void install()}
+                    >
+                      {installing && <Spinner />}
+                      {installLabel(installing, progress)}
+                    </Button>
+                  )}
+                  <Button
+                    variant={update.installable ? "outline" : "default"}
+                    size="sm"
+                    render={<a href={update.url} target="_blank" rel="noreferrer" />}
+                  >
+                    {update.installable ? "Release page" : "Open the release"}
+                    <ArrowUpRight />
+                  </Button>
+                </div>
               </div>
             </div>
           </section>

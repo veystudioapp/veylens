@@ -129,6 +129,9 @@ function validate(input: ConnectionInput, cloudSql: CloudSql | null, sources: Da
  * A driver is opened on first use and dropped whenever its connection is
  * edited or removed, so nothing keeps talking to a server with old settings.
  */
+/** Joins a connection's id to another database's name, as a driver's key. */
+const DATABASE_KEY = "\u0000"
+
 export class Connections {
   private stored: Stored[] = []
   /** Where files connections keep the copies they make; emptied on start,
@@ -199,10 +202,14 @@ export class Connections {
     }
   }
 
+  /** Drops the connection's drivers: its own, and those opened on another
+   * database of its server. */
   private drop(id: string): void {
-    const open = this.drivers.get(id)
-    this.drivers.delete(id)
-    void open?.inner.close()
+    for (const [key, open] of [...this.drivers]) {
+      if (key !== id && !key.startsWith(`${id}${DATABASE_KEY}`)) continue
+      this.drivers.delete(key)
+      void open.inner.close()
+    }
   }
 
   list(): Connection[] {
@@ -325,16 +332,23 @@ export class Connections {
     }
   }
 
-  private guards(id: string) {
-    let open = this.drivers.get(id)
+  /** `database`, when it is not the connection's own, opens a driver of its
+   * own on that database of the same server, under the same permissions. */
+  private guards(id: string, database?: string | null) {
+    const stored = this.find(id)
+    const other =
+      database && stored.engine !== "duckdb" && database !== stored.database ? database : null
+    const key = other ? `${id}${DATABASE_KEY}${other}` : id
+    let open = this.drivers.get(key)
     if (!open) {
-      const inner: Driver = this.create(this.config(this.find(id)))
+      const saved = this.config(stored)
+      const inner: Driver = this.create(other ? { ...saved, database: other } : saved)
       const policy = (): Policy => {
         const stored = this.find(id)
         return {
           name: stored.name,
           engine: stored.engine,
-          database: stored.database,
+          database: other ?? stored.database,
           access: stored.access ?? "read_write",
           permissions: checkPermissions(stored.permissions),
         }
@@ -352,14 +366,15 @@ export class Connections {
           views
         ),
       }
-      this.drivers.set(id, open)
+      this.drivers.set(key, open)
     }
     return open
   }
 
-  /** The connection's driver, behind its permissions. */
-  driver(id: string): GuardedDriver {
-    return this.guards(id).user
+  /** The connection's driver, behind its permissions; on another database
+   * of its server when one is named. */
+  driver(id: string, database?: string | null): GuardedDriver {
+    return this.guards(id, database).user
   }
 
   /** The same driver as the assistant meets it: what is marked structure

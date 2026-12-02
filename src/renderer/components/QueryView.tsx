@@ -2,6 +2,7 @@ import {
   AlignLeft,
   BookOpen,
   ChartColumn,
+  ChevronDown,
   CircleAlert,
   CircleCheck,
   Database,
@@ -22,6 +23,7 @@ import {
   useEffect,
   useRef,
   useState,
+  type CSSProperties,
   type ReactNode,
 } from "react"
 import { useDefaultLayout } from "react-resizable-panels"
@@ -38,6 +40,14 @@ import { errorRange, splitErrorOffset } from "@shared/sql-errors"
 import { startsLikeRead } from "@shared/statements"
 
 import { Button } from "@/components/ui/button"
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu"
 import { Input } from "@/components/ui/input"
 import {
   ResizableHandle,
@@ -46,9 +56,9 @@ import {
 } from "@/components/ui/resizable"
 import { Spinner } from "@/components/ui/spinner"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
-import { ENGINE_LABEL } from "@/lib/engines"
+import { ENGINE_LABEL, isLocalConnection, remoteWhere } from "@/lib/engines"
 import { errorMessage, useStore, type Tab } from "@/lib/store"
-import { connectionTone, IconTile, KIND_TONE } from "@/lib/tones"
+import { connectionTone, IconTile, KIND_TONE, toneColor } from "@/lib/tones"
 import { cn } from "@/lib/utils"
 
 import { Chart } from "./Chart"
@@ -280,6 +290,13 @@ export function QueryView({ tab, active }: { tab: QueryTab; active: boolean }) {
     state.connections.find((item) => item.id === tab.connectionId)
   )
   const access = connection?.access ?? "read_write"
+  /** The database it runs in: one picked for this tab, else the connection's. */
+  const database = tab.database ?? null
+  const defaultSchema = connection
+    ? defaultSchemaOf({ engine: connection.engine, database: database ?? connection.database })
+    : "public"
+  /** "connection" or "connection / database", for what is asked and refused. */
+  const target = connection ? `${connection.name}${database ? ` / ${database}` : ""}` : "this connection"
   const setTabSql = useStore((state) => state.setTabSql)
   const model = useStore((state) => state.model)
   const effort = useStore((state) => state.effort)
@@ -337,7 +354,7 @@ export function QueryView({ tab, active }: { tab: QueryTab; active: boolean }) {
               permissions: connection.permissions,
               access,
               engine: connection.engine,
-              defaultSchema: defaultSchemaOf(connection),
+              defaultSchema,
             })
           : null
       if (verdict?.rule === "block") {
@@ -351,7 +368,7 @@ export function QueryView({ tab, active }: { tab: QueryTab; active: boolean }) {
       if (writes && verdict?.rule === "ask") {
         const shown = statement.trim()
         const ok = await confirm({
-          title: `Run this on ${connection?.name ?? "this connection"}?`,
+          title: `Run this on ${target}?`,
           description:
             (shown.length > 600 ? `${shown.slice(0, 600)}…` : shown) +
             `\n\n${verdict.reasons.join("\n")}`,
@@ -365,11 +382,13 @@ export function QueryView({ tab, active }: { tab: QueryTab; active: boolean }) {
       setPinNote(null)
       try {
         const result = plan
-          ? await window.veylens.explainQuery(tab.connectionId, statement)
+          ? await window.veylens.explainQuery(tab.connectionId, statement, database)
           : await window.veylens.runQuery(
               tab.connectionId,
               statement,
-              asReadOnly || access === "read_only"
+              asReadOnly || access === "read_only",
+              undefined,
+              database
             )
         if (id !== request.current) return
         setRun({ state: "done", result, plan })
@@ -391,7 +410,7 @@ export function QueryView({ tab, active }: { tab: QueryTab; active: boolean }) {
         }
       }
     },
-    [access, connection?.name, tab.connectionId]
+    [access, connection, tab.connectionId, database, defaultSchema, target]
   )
 
   // Once, when the tab was opened with a statement to show.
@@ -447,12 +466,11 @@ export function QueryView({ tab, active }: { tab: QueryTab; active: boolean }) {
   const busy = run.state === "running"
   const thinking = assisting.state === "running"
   const selected = cursor.selected > 0
-  const tone = connection ? connectionTone(connection) : "gray"
 
   return (
     <div className="flex h-full flex-col">
       {/* What to do, then where it is done. */}
-      <div className="flex h-10 shrink-0 items-center gap-1 border-b px-2">
+      <div className="@container flex h-10 shrink-0 items-center gap-1 border-b px-2">
         <Button
           size="sm"
           disabled={busy || !sql.trim()}
@@ -471,9 +489,10 @@ export function QueryView({ tab, active }: { tab: QueryTab; active: boolean }) {
                 size="sm"
                 disabled={busy || !sql.trim()}
                 onClick={() => void execute(sql, true, true)}
+                aria-label="Dry run"
               >
                 {busy && run.plan ? <Spinner className="size-3.5" /> : <Gauge />}
-                Dry run
+                <span className="@max-4xl:hidden">Dry run</span>
               </Button>
             }
           />
@@ -494,7 +513,7 @@ export function QueryView({ tab, active }: { tab: QueryTab; active: boolean }) {
                 }}
               >
                 <AlignLeft />
-                {selected ? "Format selection" : "Format"}
+                <span className="@max-4xl:hidden">{selected ? "Format selection" : "Format"}</span>
               </Button>
             }
           />
@@ -506,18 +525,20 @@ export function QueryView({ tab, active }: { tab: QueryTab; active: boolean }) {
           size="sm"
           disabled={thinking}
           onClick={() => setAssisting({ state: "asking" })}
+          title="Generate"
         >
           <Sparkles />
-          Generate
+          <span className="@max-4xl:hidden">Generate</span>
         </Button>
         <Button
           variant="ghost"
           size="sm"
           disabled={thinking || !sql.trim()}
           onClick={() => void assist("explain")}
+          title={selected ? "Explain selection" : "Explain"}
         >
           <BookOpen />
-          {selected ? "Explain selection" : "Explain"}
+          <span className="@max-4xl:hidden">{selected ? "Explain selection" : "Explain"}</span>
         </Button>
         <div className="flex-1" />
         {(readOnly || access === "read_only") && (
@@ -537,17 +558,7 @@ export function QueryView({ tab, active }: { tab: QueryTab; active: boolean }) {
             Confirm writes
           </Badge>
         )}
-        <span
-          className="ml-1 flex min-w-0 items-center gap-1.5 rounded-md px-1.5 py-1 text-xs"
-          title={connection ? `${ENGINE_LABEL[connection.engine]} · ${connection.name}` : undefined}
-        >
-          <IconTile tone={tone} size="xs">
-            <Database />
-          </IconTile>
-          <span className="max-w-48 truncate font-medium">
-            {connection?.name ?? "A removed connection"}
-          </span>
-        </span>
+        <QueryTarget tab={tab} />
       </div>
 
       <ResizablePanelGroup
@@ -567,7 +578,7 @@ export function QueryView({ tab, active }: { tab: QueryTab; active: boolean }) {
               onPlan={() => void execute(latestSql.current, true, true)}
               connectionId={tab.connectionId}
               engine={connection?.engine ?? "postgres"}
-              defaultSchema={connection ? defaultSchemaOf(connection) : "public"}
+              defaultSchema={defaultSchema}
               upperCaseKeywords={upperCaseKeywords}
               error={errorMark}
               placeholder={"SELECT *\n  FROM …\n LIMIT 100"}
@@ -707,6 +718,160 @@ function Kbd({ children, onPrimary }: { children: ReactNode; onPrimary?: boolean
 }
 
 /** A setting of the tab's that changes what runs, said in passing. */
+/**
+ * Where the tab runs: which connection, and which database of its server.
+ * Each a menu; the server's databases are read when that menu opens.
+ */
+function QueryTarget({ tab }: { tab: QueryTab }) {
+  const connections = useStore((state) => state.connections)
+  const setQueryTarget = useStore((state) => state.setQueryTarget)
+  const connection = connections.find((item) => item.id === tab.connectionId)
+  const [names, setNames] = useState<string[] | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  // Another connection, another server: its list is read afresh.
+  useEffect(() => {
+    setNames(null)
+    setError(null)
+  }, [tab.connectionId])
+
+  const load = () => {
+    if (!connection) return
+    setError(null)
+    window.veylens.listDatabases(connection.id).then(
+      (list) => setNames(list),
+      (failure: unknown) => setError(errorMessage(failure))
+    )
+  }
+
+  const tone = connection ? connectionTone(connection) : "gray"
+  const own = connection?.database ?? ""
+  const database = tab.database ?? null
+  const shown = database || own
+  // One picked earlier that the server no longer lists stays visible.
+  const others = [...new Set([...(names ?? []), ...(database ? [database] : [])])]
+    .filter((name) => name !== own)
+    .sort()
+  const trigger =
+    "flex max-w-56 min-w-0 items-center gap-1 rounded-md px-1.5 py-1 text-xs hover:bg-muted aria-expanded:bg-muted"
+  const remote = connection ? !isLocalConnection(connection) : false
+
+  return (
+    <span className="ml-1 flex shrink-0 items-center gap-0.5 whitespace-nowrap">
+      <DropdownMenu>
+        <DropdownMenuTrigger
+          render={
+            <button
+              type="button"
+              className={cn(trigger, remote && "ring-1 ring-inset")}
+              style={remote ? ({ "--tw-ring-color": toneColor("amber") } as CSSProperties) : undefined}
+              title={
+                connection
+                  ? `${ENGINE_LABEL[connection.engine]} · connection ${connection.name}${
+                      remote ? ` · not on this machine: runs on ${remoteWhere(connection)}` : ""
+                    }`
+                  : undefined
+              }
+            >
+              {remote ? (
+                <TriangleAlert className="size-3.5 shrink-0" style={{ color: toneColor("amber") }} />
+              ) : (
+                <IconTile tone={tone} size="xs">
+                  <Database />
+                </IconTile>
+              )}
+              <span className="truncate font-medium">{connection?.name ?? "A removed connection"}</span>
+              <ChevronDown className="size-3 shrink-0 text-muted-foreground" />
+            </button>
+          }
+        />
+        <DropdownMenuContent align="end" className="max-h-80 w-auto min-w-56">
+          <DropdownMenuRadioGroup
+            value={tab.connectionId}
+            onValueChange={(id: string) => {
+              if (id !== tab.connectionId) setQueryTarget(tab.id, id, null)
+            }}
+          >
+            {connections.map((item) => (
+              <DropdownMenuRadioItem key={item.id} value={item.id}>
+                <IconTile tone={connectionTone(item)} size="xs">
+                  <Database />
+                </IconTile>
+                <span className="flex-1 truncate">{item.name}</span>
+                {!isLocalConnection(item) && (
+                  <span
+                    className="flex items-center gap-0.5 text-[11px]"
+                    style={{ color: toneColor("amber") }}
+                    title={`Not on this machine: ${remoteWhere(item)}`}
+                  >
+                    <TriangleAlert className="size-3" />
+                    remote
+                  </span>
+                )}
+                <span className="text-[11px] text-muted-foreground">{ENGINE_LABEL[item.engine]}</span>
+              </DropdownMenuRadioItem>
+            ))}
+          </DropdownMenuRadioGroup>
+        </DropdownMenuContent>
+      </DropdownMenu>
+      {connection && connection.engine !== "duckdb" && (
+        <>
+          <span className="text-xs text-muted-foreground">/</span>
+          <DropdownMenu onOpenChange={(open) => open && load()}>
+            <DropdownMenuTrigger
+              render={
+                <button
+                  type="button"
+                  className={cn(trigger, database ? "font-medium text-foreground" : "text-muted-foreground")}
+                  title={
+                    shown
+                      ? `Runs in database ${shown}: a table named without its ${
+                          connection.engine === "mysql" ? "database" : "schema"
+                        } is looked for in ${defaultSchemaOf({ engine: connection.engine, database: shown })}`
+                      : "No database set: name each table with its database, or pick one"
+                  }
+                >
+                  <span className={cn("truncate", !shown && "italic")}>{shown || "no database"}</span>
+                  <ChevronDown className="size-3 shrink-0 text-muted-foreground" />
+                </button>
+              }
+            />
+            <DropdownMenuContent align="end" className="max-h-80 w-auto min-w-56">
+              <DropdownMenuRadioGroup
+                value={database ?? ""}
+                onValueChange={(value: string) =>
+                  setQueryTarget(tab.id, tab.connectionId, value && value !== own ? value : null)
+                }
+              >
+                <DropdownMenuRadioItem value="">
+                  <span className={cn("flex-1", !own && "italic")}>{own || "no database"}</span>
+                  <span className="text-[11px] text-muted-foreground">connection's</span>
+                </DropdownMenuRadioItem>
+                {others.length > 0 && <DropdownMenuSeparator />}
+                {others.map((name) => (
+                  <DropdownMenuRadioItem key={name} value={name}>
+                    {name}
+                  </DropdownMenuRadioItem>
+                ))}
+              </DropdownMenuRadioGroup>
+              {names === null && !error && (
+                <div className="flex items-center gap-1.5 px-1.5 py-1 text-[11px] text-muted-foreground">
+                  <Spinner className="size-3" />
+                  Reading the server's databases…
+                </div>
+              )}
+              {error && (
+                <div className="max-w-72 px-1.5 py-1 text-[11px] leading-snug" style={{ color: toneColor("red") }}>
+                  {error}
+                </div>
+              )}
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </>
+      )}
+    </span>
+  )
+}
+
 function Badge({ icon, title, children }: { icon: ReactNode; title: string; children: ReactNode }) {
   return (
     <span
@@ -714,7 +879,7 @@ function Badge({ icon, title, children }: { icon: ReactNode; title: string; chil
       className="flex h-6 shrink-0 items-center gap-1 rounded-full border bg-muted/40 px-2 text-[11px] text-muted-foreground [&_svg]:size-3"
     >
       {icon}
-      {children}
+      <span className="@max-3xl:hidden">{children}</span>
     </span>
   )
 }

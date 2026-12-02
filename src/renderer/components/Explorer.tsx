@@ -25,7 +25,7 @@ import {
 import { useEffect, useState, type ReactNode } from "react"
 
 import { locationOf } from "@shared/address"
-import type { Connection, Dashboard, Tone } from "@shared/api"
+import type { Connection, Dashboard, Tone, TreeTable } from "@shared/api"
 
 import { Button } from "@/components/ui/button"
 import {
@@ -45,7 +45,7 @@ import {
 import { Input } from "@/components/ui/input"
 import { Spinner } from "@/components/ui/spinner"
 import { ACCESS_ICON, ACCESS_LABEL } from "@/lib/access"
-import { useStore } from "@/lib/store"
+import { errorMessage, useStore } from "@/lib/store"
 import { ENGINE_LABEL } from "@/lib/engines"
 import { quoteName } from "@/lib/sql-complete"
 import { connectionTone, KIND_TONE, toneStyle } from "@/lib/tones"
@@ -222,6 +222,10 @@ function ConnectionNode({
         ]
       : []
   const copyable = connection.engine !== "duckdb"
+  /** Tables can be renamed and dropped from the tree: not through a
+   * read-only connection, nor files. */
+  const alterable = copyable && connection.access !== "read_only"
+  const tableChanged = useStore((state) => state.tableChanged)
 
   const key = `c:${connection.id}`
   const open = !!expanded[key]
@@ -294,6 +298,58 @@ function ConnectionNode({
   }
 
   const quote = (name: string) => quoteName(name, connection.engine)
+
+  /** A failure, said in the app's own dialog. */
+  const failed = (title: string, failure: unknown) =>
+    void confirm({ title, description: errorMessage(failure), action: "OK" })
+
+  const renameTable = async (schema: string, table: TreeTable) => {
+    const noun = table.kind === "view" ? "view" : "table"
+    const to = (
+      await promptText({
+        title: `Rename ${noun} ${schema}.${table.name}`,
+        label: `New ${noun} name`,
+        initial: table.name,
+        action: "Rename",
+      })
+    )?.trim()
+    if (!to || to === table.name) return
+    try {
+      await window.veylens.changeTable(connection.id, {
+        kind: "rename",
+        ref: { schema, table: table.name },
+        view: table.kind === "view",
+        to,
+      })
+      tableChanged(connection.id, schema, table.name, to)
+    } catch (failure) {
+      failed(`Could not rename ${schema}.${table.name}`, failure)
+    }
+  }
+
+  const dropTable = async (schema: string, table: TreeTable) => {
+    const noun = table.kind === "view" ? "view" : "table"
+    const ok = await confirm({
+      title: `Delete ${noun} ${schema}.${table.name}?`,
+      description:
+        table.kind === "view"
+          ? `DROP VIEW on ${connection.name}. The view's definition is gone; the data it reads is not touched.`
+          : `DROP TABLE on ${connection.name}. The table and every row in it are deleted, and this cannot be undone.`,
+      action: `Delete ${noun}`,
+      destructive: true,
+    })
+    if (!ok) return
+    try {
+      await window.veylens.changeTable(connection.id, {
+        kind: "drop",
+        ref: { schema, table: table.name },
+        view: table.kind === "view",
+      })
+      tableChanged(connection.id, schema, table.name, null)
+    } catch (failure) {
+      failed(`Could not delete ${schema}.${table.name}`, failure)
+    }
+  }
 
   /** Shared by the row's "…" button and its right-click menu. */
   const connectionEntries: MenuEntry[] = [
@@ -379,11 +435,6 @@ function ConnectionNode({
           </>
         }
         menu={[
-          {
-            label: "New SQL query",
-            icon: <SquareTerminal />,
-            onSelect: () => openQuery(connection.id),
-          },
           {
             label: "New dashboard",
             icon: <LayoutDashboard />,
@@ -569,7 +620,9 @@ function ConnectionNode({
                     {
                       label: "New SQL query",
                       icon: <SquareTerminal />,
-                      onSelect: () => openQuery(connection.id),
+                      // In MySQL a schema is a database: the tab runs in it.
+                      onSelect: () =>
+                        openQuery(connection.id, connection.engine === "mysql" ? { database: schema.name } : {}),
                     },
                     ...(diagrams
                       ? [
@@ -666,6 +719,22 @@ function ConnectionNode({
                           onSelect: () =>
                             copy(`${quote(schema.name)}.${quote(table.name)}`),
                         },
+                        ...(alterable
+                          ? [
+                              "separator" as const,
+                              {
+                                label: "Rename…",
+                                icon: <Pencil />,
+                                onSelect: () => void renameTable(schema.name, table),
+                              },
+                              {
+                                label: table.kind === "view" ? "Delete view…" : "Delete table…",
+                                icon: <Trash2 />,
+                                destructive: true,
+                                onSelect: () => void dropTable(schema.name, table),
+                              },
+                            ]
+                          : []),
                       ]}
                     />
                   ))}

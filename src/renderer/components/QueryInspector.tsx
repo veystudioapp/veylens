@@ -517,7 +517,7 @@ function Detail({
     if (!connection || !inlined) return
     setPlan({ state: "running" })
     try {
-      setPlan({ state: "done", result: await window.veylens.explainQuery(connection.id, inlined) })
+      setPlan({ state: "done", result: await window.veylens.explainQuery(connection.id, inlined, query.database) })
     } catch (failure) {
       setPlan({ state: "failed", error: errorMessage(failure) })
     }
@@ -589,7 +589,7 @@ function Detail({
             variant="outline"
             size="xs"
             disabled={!connection}
-            onClick={() => connection && openQuery(connection.id, { sql: tidy(inlined ?? query.sql), title: "From the gateway" })}
+            onClick={() => connection && openQuery(connection.id, { sql: tidy(inlined ?? query.sql), title: "From the gateway", database: query.database })}
           >
             <ExternalLink />
             Open in SQL editor

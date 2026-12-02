@@ -55,6 +55,8 @@ export type Tab =
       id: string
       kind: "query"
       connectionId: string
+      /** Another database of the connection's server to run in; its own when unset. */
+      database?: string
       title: string
       /** What the editor starts with. What it holds now is in `tabSql`. */
       sql: string
@@ -150,6 +152,8 @@ type State = {
       title?: string
       autoRun?: boolean
       chart?: ChartSpec
+      /** Run in this database of the server rather than the connection's own. */
+      database?: string | null
     }
   ): void
   openDashboard(connectionId: string, dashboardId: string): void
@@ -158,12 +162,17 @@ type State = {
   openAlerts(connectionId: string, draft?: AlertDraft): void
   openQueries(gatewayId: string, connectionId: string | null): void
   closeTab(tabId: string): void
+  /** After a table was renamed (to `renamedTo`) or dropped (null): its open
+   * tabs follow it or close, and the tree is read again. */
+  tableChanged(connectionId: string, schema: string, table: string, renamedTo: string | null): void
   closeOtherTabs(tabId: string): void
   closeAllTabs(): void
   /** Takes every open tab's id, in the new order. */
   reorderTabs(ids: string[]): void
   activateTab(tabId: string): void
   setTabSql(tabId: string, sql: string): void
+  /** Where a SQL tab runs: a connection, and which database of its server. */
+  setQueryTarget(tabId: string, connectionId: string, database: string | null): void
   viewerContext(): ViewerContext
 
   newChat(): Promise<void>
@@ -558,6 +567,7 @@ export const useStore = create<State>((set, get) => {
         sql: options.sql ?? "",
         autoRun: options.autoRun ?? false,
         ...(options.chart ? { chart: options.chart } : {}),
+        ...(options.database ? { database: options.database } : {}),
       }
       set({
         tabs: [...tabs, tab],
@@ -657,6 +667,26 @@ export const useStore = create<State>((set, get) => {
       })
     },
 
+    tableChanged(connectionId, schema, table, renamedTo) {
+      const { tabs, activeTabId } = get()
+      const showing = (tab: Tab) =>
+        tab.kind === "table" && tab.connectionId === connectionId && tab.schema === schema && tab.table === table
+      if (renamedTo === null) {
+        for (const tab of tabs.filter(showing)) get().closeTab(tab.id)
+      } else {
+        // A new id, so the tab reads the renamed table afresh.
+        let active = activeTabId
+        const next = tabs.map((tab) => {
+          if (!showing(tab) || tab.kind !== "table") return tab
+          const renamed: Tab = { ...tab, id: tabId(), table: renamedTo }
+          if (tab.id === activeTabId) active = renamed.id
+          return renamed
+        })
+        set({ tabs: next, activeTabId: active })
+      }
+      void get().loadTree(connectionId)
+    },
+
     closeOtherTabs(id) {
       const { tabs, tabSql } = get()
       const tab = tabs.find((item) => item.id === id)
@@ -682,6 +712,17 @@ export const useStore = create<State>((set, get) => {
     },
 
     setTabSql: (id, sql) => set({ tabSql: { ...get().tabSql, [id]: sql } }),
+
+    setQueryTarget(id, connectionId, database) {
+      set({
+        tabs: get().tabs.map((tab) => {
+          if (tab.id !== id || tab.kind !== "query") return tab
+          const { database: _previous, ...rest } = tab
+          return { ...rest, connectionId, ...(database ? { database } : {}) }
+        }),
+        activeConnectionId: connectionId,
+      })
+    },
 
     viewerContext() {
       const { tabs, activeTabId, activeConnectionId, tabSql } = get()

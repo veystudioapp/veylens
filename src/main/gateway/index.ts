@@ -266,6 +266,7 @@ export class Gateway {
       gatewayId: session.gatewayId,
       session: session.number,
       connectionId: session.connectionId,
+      database: session.database,
     }
     const log = this.queryLog.get(session.gatewayId) ?? []
     log.push(entry)

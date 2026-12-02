@@ -252,6 +252,8 @@ export type GatewayQuery = {
   session: number
   /** The saved connection it went to. */
   connectionId: string | null
+  /** The database picked in the gateway it ran in; null for the connection's own. */
+  database: string | null
   /** When the app sent it, ms since the epoch. */
   at: number
   /** From the app sending it to the server's answer being complete. */
@@ -283,6 +285,11 @@ export type TreeTable = { name: string; kind: "table" | "view" }
 export type TreeSchema = { name: string; tables: TreeTable[] }
 
 export type TableRef = { schema: string; table: string }
+
+/** A table or view renamed, in its own schema, or dropped: from the tree. */
+export type TableChange =
+  | { kind: "rename"; ref: TableRef; view: boolean; to: string }
+  | { kind: "drop"; ref: TableRef; view: boolean }
 
 export type ColumnKind =
   "number" | "boolean" | "datetime" | "json" | "binary" | "text"
@@ -1407,6 +1414,8 @@ export type DesktopApi = {
   getTableDetails(connectionId: string, ref: TableRef): Promise<TableDetails>
   getRows(connectionId: string, request: RowsRequest): Promise<RowsResult>
   applyChanges(connectionId: string, changes: ChangeSet): Promise<number>
+  /** Renames or drops a table; refused on a read-only connection. */
+  changeTable(connectionId: string, change: TableChange): Promise<void>
   /**
    * `readOnly` is for a statement the user did not type — one the agent put
    * in the viewer. It runs in a read-only transaction or not at all.
@@ -1416,10 +1425,12 @@ export type DesktopApi = {
     sql: string,
     readOnly: boolean,
     /** For SQL that uses `{{name}}` parameters: bound, never spliced in. */
-    params?: ParamValues
+    params?: ParamValues,
+    /** Run in this database of the connection's server, not its own. */
+    database?: string | null
   ): Promise<QueryResult>
   /** The server's plan for a statement, without running it. */
-  explainQuery(connectionId: string, sql: string): Promise<QueryResult>
+  explainQuery(connectionId: string, sql: string, database?: string | null): Promise<QueryResult>
   /** A schema's tables and the foreign keys between them, hidden ones left out. */
   getSchemaDiagram(connectionId: string, schema: string): Promise<SchemaDiagram>
 
@@ -1670,6 +1681,7 @@ export const IPC = {
   getTableDetails: "db:table-details",
   getRows: "db:rows",
   applyChanges: "db:apply",
+  changeTable: "db:change-table",
   runQuery: "db:query",
   explainQuery: "db:explain",
   getSchemaDiagram: "db:diagram",

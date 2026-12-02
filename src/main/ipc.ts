@@ -34,7 +34,7 @@ import {
   releaseFeedUrl,
   startWindowsInstaller,
 } from "./updater"
-import { applyUserChanges, runUserQuery } from "./user-queries"
+import { applyUserChanges, changeUserTable, runUserQuery, tableChangeSql } from "./user-queries"
 
 /** What the update handlers need from the app itself. */
 export type UpdateHost = {
@@ -102,20 +102,20 @@ export function registerIpc({
     connectionName: connectionId ? nameOf(connectionId) : null,
   })
 
-  const runQuery: DesktopApi["runQuery"] = async (connectionId, sql, readOnly, params) => {
+  const runQuery: DesktopApi["runQuery"] = async (connectionId, sql, readOnly, params, database) => {
     // Dashboards, filters and metric tests ask for a read: they run all
     // the time and change nothing. A statement from the SQL tab is kept.
-    if (readOnly) return runUserQuery(connections, connectionId, sql, readOnly, params)
+    if (readOnly) return runUserQuery(connections, connectionId, sql, readOnly, params, database)
     const started = performance.now()
     const read = startsLikeRead(sql)
     const base = {
       ...mine(connectionId),
       action: read ? ("query" as const) : ("write" as const),
-      summary: read ? "Ran a query in a SQL tab" : "Ran a statement in a SQL tab",
+      summary: `${read ? "Ran a query in a SQL tab" : "Ran a statement in a SQL tab"}${database ? ` in ${database}` : ""}`,
       sql,
     }
     try {
-      const result = await runUserQuery(connections, connectionId, sql, readOnly, params)
+      const result = await runUserQuery(connections, connectionId, sql, readOnly, params, database)
       audit.record({
         ...base,
         status: "ok",
@@ -275,17 +275,40 @@ export function registerIpc({
         throw error
       }
     },
-    runQuery: async (connectionId, sql, readOnly, params) => {
+    changeTable: async (connectionId, change) => {
+      const started = performance.now()
+      const what = `${change.view ? "view" : "table"} ${change.ref.schema}.${change.ref.table}`
+      let sql = ""
       try {
-        return await runQuery(connectionId, sql, readOnly, params)
+        sql = tableChangeSql(connections.get(connectionId).engine, change)
+      } catch {
+        // Said again, and recorded, when it is run below.
+      }
+      const base = {
+        ...mine(connectionId),
+        action: "write" as const,
+        summary: change.kind === "rename" ? `Renamed ${what} to ${change.to.trim()}` : `Dropped ${what}`,
+        sql,
+      }
+      try {
+        await changeUserTable(connections, connectionId, change)
+        audit.record({ ...base, status: "ok", ms: Math.round(performance.now() - started) })
+      } catch (error) {
+        audit.record({ ...base, status: statusOf(error), detail: messageOf(error) })
+        throw error
+      }
+    },
+    runQuery: async (connectionId, sql, readOnly, params, database) => {
+      try {
+        return await runQuery(connectionId, sql, readOnly, params, database)
       } catch (error) {
         // With parameters bound, what ran is not what was written.
         throw params ? error : located(connectionId, error, sql)
       }
     },
-    explainQuery: async (connectionId, sql) => {
+    explainQuery: async (connectionId, sql, database) => {
       try {
-        return await connections.driver(connectionId).explain(sql)
+        return await connections.driver(connectionId, database).explain(sql)
       } catch (error) {
         if (!bare(sql)) throw error
         const sent = explained(sql)
