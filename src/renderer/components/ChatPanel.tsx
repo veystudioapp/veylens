@@ -831,6 +831,58 @@ function ToolRow({ item, chatId }: { item: ToolItem; chatId: string }) {
 }
 
 /**
+ * What the user sent. A long paste — a script, a log — is folded to a few
+ * lines so it does not push the answer off screen; it opens on a click.
+ */
+function UserMessage({ item }: { item: Extract<ChatItem, { kind: "user" }> }) {
+  const body = useRef<HTMLDivElement>(null)
+  const [open, setOpen] = useState(false)
+  const [tall, setTall] = useState(false)
+
+  useLayoutEffect(() => {
+    const element = body.current
+    if (!element) return
+    // Measured, not counted: wrapping depends on the panel's width.
+    const measure = () => setTall(element.scrollHeight > element.clientHeight + 1)
+    measure()
+    const observer = new ResizeObserver(measure)
+    observer.observe(element)
+    return () => observer.disconnect()
+  }, [open])
+
+  return (
+    // `max-w-full`/`min-w-0` and wrapping anywhere: a line with no break in it
+    // (a row of dashes, a long path) would otherwise widen the bubble past the
+    // panel, and being aligned to the end it spills out on the left, clipped.
+    <div className="selectable ml-8 max-w-full min-w-0 self-end rounded-md border bg-muted text-[13px] leading-relaxed text-foreground">
+      <div
+        ref={body}
+        className={cn(
+          "relative px-3 py-2 whitespace-pre-wrap wrap-anywhere",
+          !open && "max-h-48 overflow-hidden",
+        )}
+      >
+        {item.images && <SentImages names={item.images} />}
+        <MentionText text={item.text} images={item.images?.length} />
+        {!open && tall && (
+          <div className="pointer-events-none absolute inset-x-0 bottom-0 h-10 bg-linear-to-t from-muted to-transparent" />
+        )}
+      </div>
+      {(tall || open) && (
+        <button
+          type="button"
+          onClick={() => setOpen((value) => !value)}
+          className="flex w-full items-center justify-center gap-1 border-t px-3 py-1 text-xs text-muted-foreground hover:text-foreground"
+        >
+          <ChevronDown className={cn("size-3.5 transition-transform", open && "rotate-180")} />
+          {open ? "Show less" : "Show more"}
+        </button>
+      )}
+    </div>
+  )
+}
+
+/**
  * Memoised on the item: the store replaces only the item that changed, so a
  * streamed token redraws the answer being written and not every chart, tool
  * row and answer above it.
@@ -838,12 +890,7 @@ function ToolRow({ item, chatId }: { item: ToolItem; chatId: string }) {
 const Item = memo(function Item({ item, chatId }: { item: ChatItem; chatId: string }) {
   switch (item.kind) {
     case "user":
-      return (
-        <div className="selectable ml-8 self-end rounded-md border bg-muted px-3 py-2 text-[13px] leading-relaxed whitespace-pre-wrap text-foreground">
-          {item.images && <SentImages names={item.images} />}
-          <MentionText text={item.text} images={item.images?.length} />
-        </div>
-      )
+      return <UserMessage item={item} />
     case "assistant":
       return item.text ? <Markdown text={item.text} /> : null
     case "tool":
