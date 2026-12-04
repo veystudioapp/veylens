@@ -579,8 +579,9 @@ export function GatewayPage() {
           Each gateway has its own password; any user name works. The app lands
           in the connection's own database, or in the one picked beside it
           (another on the same server). Use <code>127.0.0.1</code>{" "}
-          and SSL off in the app. Vey Lens's permissions do not apply through
-          a gateway: the app signs in as the connection's database user.
+          and SSL off in the app. The app signs in as the connection's database
+          user: a Read only connection stays read-only through a gateway, but
+          Vey Lens's other permissions do not apply.
         </p>
       </div>
     </div>

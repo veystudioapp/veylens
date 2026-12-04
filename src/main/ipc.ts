@@ -159,6 +159,7 @@ export function registerIpc({
             : []
         )
         .concat(input.password !== undefined && before ? (["password"] as never[]) : [])
+      if (fields.includes("access")) gateway.accessChanged(saved.id)
       if (!before || fields.length) {
         audit.record({
           ...mine(saved.id),

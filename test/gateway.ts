@@ -192,6 +192,25 @@ await check("postgres: a pool reconnects after its sessions are cut, as a switch
   void pool.end()
 })
 
+await check("postgres: a read-only connection's session refuses writes; a read & write one does not", async () => {
+  const locked = viaGateway(gate({ ...pgTarget, config: config({ access: "read_only" }) }))
+  await locked.connect()
+  assert.equal((await locked.query("show default_transaction_read_only")).rows[0].default_transaction_read_only, "on")
+  assert.ok((await locked.query("select count(*)::int as n from orders")).rows[0].n > 0)
+  await assert.rejects(
+    locked.query("update orders set status = status where id = 1"),
+    /read-only transaction/
+  )
+  // The sample is one session shared by every connection to it: put back.
+  await locked.query("set default_transaction_read_only = off")
+  void locked.end()
+
+  const free = viaGateway(gate({ ...pgTarget, config: config({ access: "read_write" }) }))
+  await free.connect()
+  assert.equal((await free.query("show default_transaction_read_only")).rows[0].default_transaction_read_only, "off")
+  void free.end()
+})
+
 await check("postgres: SCRAM-SHA-256 matches RFC 7677's example", async () => {
   const scram = new Scram("pencil", "rOprNGfwEbeRWgbNEkqO", "user")
   const first = scram.first()
@@ -245,7 +264,10 @@ type SignIn = "sha2-fast" | "sha2-full" | "switch-native"
  * caching_sha2_password and checks the answer as the spec says, then OKs
  * each query with the number of rows it says it changed.
  */
-function fakeMysql(mode: SignIn, seen: { user?: string; database?: string; capabilities?: number }) {
+function fakeMysql(
+  mode: SignIn,
+  seen: { user?: string; database?: string; capabilities?: number; queries?: string[] }
+) {
   return async (): Promise<Duplex> => {
     const [gatewaySide, serverSide] = pair("server")
     const reader = new Reader(serverSide, "gateway")
@@ -315,6 +337,11 @@ function fakeMysql(mode: SignIn, seen: { user?: string; database?: string; capab
         const command = await readMysqlPacket(rest).catch(() => null)
         if (!command || command.payload[0] === 1) return serverSide.end()
         const text = command.payload.subarray(1).toString()
+        ;(seen.queries ??= []).push(text)
+        if (text.startsWith("REFUSE") || (text.startsWith("SET SESSION") && database === "refuses_sets")) {
+          serverSide.write(mysqlPacket(1, Buffer.from("\xff\x2a\x04#HY000Not here", "latin1")))
+          continue
+        }
         const affected = Number(/\d+/.exec(text)?.[0] ?? 0)
         serverSide.write(mysqlPacket(1, ok(affected)))
       }
@@ -360,6 +387,29 @@ for (const mode of ["sha2-fast", "sha2-full", "switch-native"] as const) {
     await connection.end()
   })
 }
+
+await check("mysql: a read-only connection's session is made read-only before the app has it", async () => {
+  const seen: Parameters<typeof fakeMysql>[1] = {}
+  const target = mysqlTarget("sha2-fast", seen)
+  const connection = await mysqlViaGateway({ ...target, config: { ...target.config, access: "read_only" } })
+  await connection.query("DO 1")
+  assert.deepEqual(seen.queries, ["SET SESSION TRANSACTION READ ONLY", "DO 1"])
+  await connection.end()
+
+  // Not made so, the session is not handed over.
+  const refusing = mysqlTarget("sha2-fast", {}, "refuses_sets")
+  await assert.rejects(
+    mysqlViaGateway({ ...refusing, config: { ...refusing.config, access: "read_only" } }),
+    /could not make the session read-only: Not here/
+  )
+
+  // Read & write: nothing is run before the app's own.
+  const free: Parameters<typeof fakeMysql>[1] = {}
+  const writable = await mysqlViaGateway(mysqlTarget("sha2-fast", free))
+  await writable.query("DO 2")
+  assert.deepEqual(free.queries, ["DO 2"])
+  await writable.end()
+})
 
 await check("mysql: the app's database is used when the connection names none", async () => {
   const seen: Parameters<typeof fakeMysql>[1] = {}
@@ -438,7 +488,16 @@ function harness() {
     encrypt: () => null,
     decrypt: () => null,
   })
-  const base = { port: 5432, user: "postgres", password: "postgres", database: "postgres", ssl: "off" as const }
+  // Read & write, not a new connection's read-only: the sample is one session
+  // shared by every connection to it, which a read-only one would leave so.
+  const base = {
+    port: 5432,
+    user: "postgres",
+    password: "postgres",
+    database: "postgres",
+    ssl: "off" as const,
+    access: "read_write" as const,
+  }
   const save = (name: string, host: string, engine: "postgres" | "mysql" = "postgres") =>
     connections.save(null, { ...base, engine, name, host })
   const dialled: string[] = []
@@ -487,6 +546,35 @@ function harness() {
 }
 
 const settle = () => new Promise((resolve) => setTimeout(resolve, 20))
+
+await check("gateway: a connection made read-only closes its sessions; the pool's next is read-only", async () => {
+  const { dir, connections, save, gateway, app, sessions, create } = harness()
+  try {
+    const local = save("PG local", "local-host")
+    const other = save("PG other", "other-host")
+    const shop = create({ name: "Shop", connections: [local.id] })
+    const billing = create({ name: "Billing", port: 15433, connections: [other.id] })
+    const pool = app(shop.id)
+    const elsewhere = app(billing.id)
+    await pool.query("select 1")
+    await elsewhere.query("select 1")
+
+    const { password: _, ...stored } = connections.list().find((item) => item.id === local.id)!
+    connections.save(local.id, { ...stored, access: "read_only" })
+    gateway.accessChanged(local.id)
+    await settle()
+    assert.equal(sessions(shop.id), 0)
+    assert.equal(sessions(billing.id), 1, "another connection's sessions are left alone")
+    await assert.rejects(pool.query("update orders set status = status where id = 1"), /read-only transaction/)
+    // The sample is one session shared by every connection to it: put back.
+    await pool.query("set default_transaction_read_only = off")
+    void pool.end()
+    void elsewhere.end()
+  } finally {
+    gateway.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
 
 await check("gateway: picking another connection closes the old sessions and the pool lands on the new", async () => {
   const { dir, connections, save, dialled, gateway, app, sessions, create } = harness()

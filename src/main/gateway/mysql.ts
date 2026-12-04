@@ -41,6 +41,10 @@ const NOT_OFFERED =
   CLIENT.MULTI_FACTOR_AUTH |
   CLIENT.SSL_VERIFY_SERVER_CERT
 
+const COM_QUERY = 0x03
+/** What makes every transaction of a session read-only. */
+const READ_ONLY = "SET SESSION TRANSACTION READ ONLY"
+
 const NATIVE = "mysql_native_password"
 const SHA2 = "caching_sha2_password"
 
@@ -462,6 +466,21 @@ export async function serveMysql(app: Duplex, gate: Gate): Promise<void> {
       return
     }
     if (signedIn.stream !== server) gate.attached(signedIn.stream)
+    // A read-only connection is read-only through the gateway too, as the
+    // driver makes it — before the app has the session.
+    if (target.config.access === "read_only") {
+      try {
+        signedIn.stream.write(packet(0, Buffer.concat([Buffer.from([COM_QUERY]), Buffer.from(READ_ONLY)])))
+        const reply = await within(readPacket(signedIn.reader), HANDSHAKE_MS, `"${target.name}" took too long to answer.`)
+        if (reply.payload[0] !== 0x00) {
+          throw new Error(reply.payload[0] === 0xff ? errText(reply.payload) : "unexpected answer")
+        }
+      } catch (error) {
+        fail(seq + 1, `Vey Lens gateway → "${target.name}": could not make the session read-only: ${messageOf(error)}`)
+        signedIn.stream.destroy()
+        return
+      }
+    }
     app.write(packet(seq + 1, signedIn.ok))
     join(
       app,

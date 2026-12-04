@@ -21,6 +21,9 @@ const PROTOCOL_3_0 = 196608
 
 const pbkdf2Async = promisify(pbkdf2)
 
+/** What makes every transaction of a session read-only, from its start. */
+const READ_ONLY_OPTION = "-c default_transaction_read_only=on"
+
 /** A message: its type byte, then its length (itself included), then body. */
 function message(type: string, body: Buffer = Buffer.alloc(0)): Buffer {
   const header = Buffer.alloc(5)
@@ -236,6 +239,13 @@ async function signIn(
   params.set("user", config.user)
   params.set("database", config.database || startup.params.get("database") || config.user)
   if (!params.has("application_name")) params.set("application_name", "veylens-gateway")
+  // A read-only connection is read-only through the gateway too, as the
+  // driver makes it: set as the session starts, after any `-c` of the app's
+  // so it wins, and as the session's own default, so RESET ALL and DISCARD
+  // ALL — which pools run between borrowers — keep it.
+  if (config.access === "read_only") {
+    params.set("options", [params.get("options"), READ_ONLY_OPTION].filter(Boolean).join(" "))
+  }
   const body = Buffer.concat([
     int32(PROTOCOL_3_0),
     ...[...params].flatMap(([key, value]) => [cstr(key), cstr(value)]),
@@ -278,6 +288,24 @@ async function signIn(
       throw new Error(`The server asks for an authentication the gateway cannot do (${code}).`)
     }
   }
+}
+
+/**
+ * Sets the session read-only before the app has it, for a server that let
+ * the startup option go by — PgBouncer told to ignore it, say. What the server
+ * says of its parameters is passed on; the rest of the answer is the
+ * gateway's. Throws when the server refuses.
+ */
+async function makeReadOnly(app: Duplex, reader: Reader, server: Duplex): Promise<void> {
+  server.write(message("Q", cstr("SET default_transaction_read_only = on")))
+  let refusal: string | null = null
+  for (;;) {
+    const next = await readMessage(reader)
+    if (next.type === "S" || next.type === "N") app.write(next.raw)
+    if (next.type === "E") refusal = errorText(next.body)
+    if (next.type === "Z") break
+  }
+  if (refusal !== null) throw new Error(refusal)
 }
 
 /** One app connection, from its first byte to the pipe. */
@@ -334,10 +362,16 @@ export async function servePostgres(app: Duplex, gate: Gate): Promise<void> {
     gate.attached(server.stream)
     app.write(authentication(0))
 
-    // The parameters, the session's key and the first ReadyForQuery, passed
-    // on as they come; the key is kept for a cancel request.
+    // The parameters and the session's key, passed on as they come; the key
+    // is kept for a cancel request. The first ReadyForQuery is held until a
+    // read-only session has been made so.
+    let ready: Buffer
     for (;;) {
       const next = await readMessage(server.reader)
+      if (next.type === "Z") {
+        ready = next.raw
+        break
+      }
       app.write(next.raw)
       if (next.type === "K" && next.body.length >= 8) {
         gate.keyed?.(next.body.readInt32BE(0), Buffer.from(next.body.subarray(4)))
@@ -347,8 +381,23 @@ export async function servePostgres(app: Duplex, gate: Gate): Promise<void> {
         server.stream.destroy()
         return
       }
-      if (next.type === "Z") break
     }
+    if (target.config.access === "read_only") {
+      try {
+        await within(
+          makeReadOnly(app, server.reader, server.stream),
+          HANDSHAKE_MS,
+          `"${target.name}" took too long to answer.`
+        )
+      } catch (error) {
+        app.end(
+          fatal("08006", `Vey Lens gateway → "${target.name}": could not make the session read-only: ${messageOf(error)}`)
+        )
+        server.stream.destroy()
+        return
+      }
+    }
+    app.write(ready)
     join(
       app,
       appReader.release(),

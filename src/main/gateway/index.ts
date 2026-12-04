@@ -123,9 +123,10 @@ function checkPorts(gateways: GatewaySettings[]): void {
  *
  * A switch closes the sessions open to the old connection — a pool that
  * keeps its sockets would otherwise go on talking to the old server — and
- * the app's pool opens new ones, which go to the new. Nothing of Vey Lens's
- * access modes or permissions applies here: the app signs in to the server
- * as the connection's database user, as it would with that in its `.env`.
+ * the app's pool opens new ones, which go to the new. The app signs in to the
+ * server as the connection's database user, as it would with that in its
+ * `.env`; of Vey Lens's access modes and permissions only Read only applies
+ * here, as a session the server itself keeps read-only.
  */
 export class Gateway {
   private gateways: GatewaySettings[] = []
@@ -345,6 +346,13 @@ export class Gateway {
     for (const session of this.sessions) if (session.gatewayId === gatewayId) this.end(session)
     this.changed()
     return this.state()
+  }
+
+  /** Closes the sessions open to a connection whose access has changed: a
+   * session keeps what it was made with, so the app's pool opens new ones,
+   * made as the connection now says. */
+  accessChanged(connectionId: string): void {
+    for (const session of this.sessions) if (session.connectionId === connectionId) this.end(session)
   }
 
   /** "Name (:port) → connection", for the audit log. */
